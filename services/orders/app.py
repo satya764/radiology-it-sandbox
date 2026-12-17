@@ -5,8 +5,10 @@ Run by docker compose. API docs: http://localhost:8000/docs
 
 from __future__ import annotations
 
+import json
 import os
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 
 import psycopg
@@ -14,7 +16,10 @@ from psycopg.rows import dict_row
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from checks import find_issues
+
 DATABASE_URL = os.environ["DATABASE_URL"]
+ORTHANC_URL = os.environ.get("ORTHANC_URL", "http://orthanc:8042")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
@@ -29,6 +34,21 @@ CREATE TABLE IF NOT EXISTS orders (
     status            TEXT NOT NULL DEFAULT 'ordered',
     received_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Work queue for the imaging team: one row per problem per study. Re-running the check
+-- doesn't add duplicates; a fixed problem is closed by hand with a note.
+CREATE TABLE IF NOT EXISTS study_issues (
+    id            SERIAL PRIMARY KEY,
+    orthanc_id    TEXT NOT NULL,
+    study_uid     TEXT NOT NULL,
+    accession     TEXT,
+    issue         TEXT NOT NULL,
+    detail        TEXT NOT NULL,
+    found_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at   TIMESTAMPTZ,
+    resolved_note TEXT,
+    UNIQUE (orthanc_id, issue)
 );
 """
 
@@ -45,6 +65,10 @@ class Order(BaseModel):
     ordering_provider: str | None = None
     # HL7 ORC-1 order control: NW = new order, CA = cancel. Others are stored as an update.
     order_control: str = "NW"
+
+
+class Resolution(BaseModel):
+    note: str = Field(min_length=1)
 
 
 def connect() -> psycopg.Connection:
@@ -109,3 +133,45 @@ def get_order(accession: str) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="No order with that accession number.")
     return row
+
+
+@app.post("/checks/run")
+def run_checks() -> dict:
+    """Compare every study in the PACS against the orders table and queue new problems."""
+    try:
+        with urllib.request.urlopen(f"{ORTHANC_URL}/studies?expand", timeout=30) as r:
+            studies = json.load(r)
+    except OSError as err:
+        raise HTTPException(status_code=502, detail=f"PACS not reachable: {err}") from err
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        orders = {row["accession"]: row for row in cur.execute("SELECT * FROM orders").fetchall()}
+        new = 0
+        for i in find_issues(studies, orders):
+            cur.execute(
+                """INSERT INTO study_issues (orthanc_id, study_uid, accession, issue, detail)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT (orthanc_id, issue) DO NOTHING""",
+                (i.orthanc_id, i.study_uid, i.accession, i.issue, i.detail),
+            )
+            new += cur.rowcount
+    return {"studies_checked": len(studies), "new_issues": new}
+
+
+@app.get("/issues")
+def list_issues(include_resolved: bool = False) -> list[dict]:
+    where = "" if include_resolved else "WHERE resolved_at IS NULL"
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(f"SELECT * FROM study_issues {where} ORDER BY found_at, id").fetchall()
+
+
+@app.post("/issues/{issue_id}/resolve")
+def resolve_issue(issue_id: int, body: Resolution) -> dict:
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("SELECT resolved_at FROM study_issues WHERE id = %s", (issue_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="No issue with that id.")
+        if row["resolved_at"] is not None:
+            raise HTTPException(status_code=409, detail="Issue is already resolved.")
+        cur.execute(
+            "UPDATE study_issues SET resolved_at = now(), resolved_note = %s WHERE id = %s", (body.note, issue_id)
+        )
+    return {"id": issue_id, "resolved": True}

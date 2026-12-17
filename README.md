@@ -3,7 +3,7 @@
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
 detection, DICOM de-identification and an audit trail. Built with synthetic data only.
 
-> Status: step 2 of 6 (HL7 orders through the interface engine).
+> Status: step 3 of 6 (broken-study checker).
 
 ## Run it
 
@@ -33,13 +33,28 @@ Flow: fake EHR sends ORM^O01 over MLLP (port 6661) > engine maps PID/ORC/OBR to 
 HTTP POST to the orders API > Postgres. The engine only ACKs `AA` after the API accepts the
 order. If the API is down the sender gets `AE` and the message stays in the engine as errored.
 
+### Check for broken studies
+
+Compares every study in the PACS with the orders table and queues what doesn't line up:
+`missing_accession`, `no_matching_order`, `patient_mismatch`, `order_cancelled`, `missing_patient_id`.
+
+```
+uv run scripts/seed_studies.py --broken       # 4 studies with scanner-side mistakes
+curl -s -X POST http://localhost:8000/checks/run
+curl -s http://localhost:8000/issues
+curl -s -X POST http://localhost:8000/issues/1/resolve -H 'Content-Type: application/json' \
+     -d '{"note": "Merged into correct patient in PACS"}'
+```
+
+Re-running the check doesn't duplicate issues. Tests: `uvx pytest -q`
+
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building this.
 
 ## Steps
 
 1. PACS (Orthanc) and zero-footprint viewer (OHIF) **(done)**
 2. HL7 v2 orders through an interface engine (Open Integration Engine, the open-source fork of Mirth Connect 4.5.2) **(done)**
-3. Broken-study checker: missing accession number, mismatched patient ID, malformed headers, logged to a SQL queue
+3. Broken-study checker: missing accession number, mismatched patient ID, no matching or cancelled order, logged to a SQL queue **(done)**
 4. De-identification following the DICOM basic confidentiality profile, with tests that no identifiers leak
 5. Append-only audit log of every ingest, view and de-identification
 6. Demo GIF and troubleshooting guide

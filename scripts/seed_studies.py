@@ -5,7 +5,10 @@
 """Create synthetic CT studies for made-up patients and send them to the sandbox PACS.
 
 No real patient data: every image starts from pydicom's bundled test file, and every name, ID and
-date below is invented. Run: uv run scripts/seed_studies.py
+date below is invented.
+
+Run: uv run scripts/seed_studies.py            normal studies for ACC-1001..1003
+     uv run scripts/seed_studies.py --broken   studies with the mistakes the checker should catch
 """
 
 from __future__ import annotations
@@ -26,6 +29,14 @@ PATIENTS = [
     ("DOE^JANE", "SYN-0001", "19800101", "ACC-1001", "CT CHEST WITHOUT CONTRAST"),
     ("ROE^RICHARD", "SYN-0002", "19750615", "ACC-1002", "CT ABDOMEN PELVIS"),
     ("POE^PAT", "SYN-0003", "19920930", "ACC-1003", "CT HEAD"),
+]
+
+# Mistakes that happen at the scanner, one per row.
+BROKEN = [
+    ("DOE^JANE", "SYN-0001", "19800101", "ACC-1002", "CT ABDOMEN PELVIS"),  # wrong patient picked for ACC-1002
+    ("ROE^RICHARD", "SYN-0002", "19750615", "", "CT CHEST"),  # accession never entered
+    ("MOE^MAX", "SYN-0005", "19660204", "ACC-9999", "CT HEAD"),  # no order exists
+    ("KOE^KIM", "SYN-0004", "19880412", "ACC-1004", "CT CHEST"),  # scanned after the order was cancelled
 ]
 
 
@@ -60,7 +71,7 @@ def main() -> int:
     except requests.RequestException as err:
         print(f"Orthanc is not reachable at {ORTHANC}: {err}\nStart it with: docker compose up -d")
         return 1
-    for patient in PATIENTS:
+    for patient in BROKEN if "--broken" in sys.argv else PATIENTS:
         for blob in make_study(*patient):
             r = requests.post(f"{ORTHANC}/instances", data=blob, headers={"Content-Type": "application/dicom"}, timeout=30)
             r.raise_for_status()

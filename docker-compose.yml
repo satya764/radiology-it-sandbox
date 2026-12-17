@@ -44,9 +44,10 @@ services:
     container_name: sandbox-orders
     environment:
       DATABASE_URL: postgresql://radiology:sandbox-only@db:5432/radiology
+      ORTHANC_URL: http://orthanc:8042
     ports:
       - "127.0.0.1:8000:8000"
-    depends_on: [db]
+    depends_on: [db, orthanc]
 
 volumes:
   orthanc-db:
