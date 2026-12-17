@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import sys
+from datetime import datetime
 
 import pydicom
 import requests
@@ -30,15 +31,23 @@ PATIENTS = [
 
 def make_study(name: str, pid: str, birth: str, accession: str, description: str, images: int = 3) -> list[bytes]:
     study_uid, series_uid = generate_uid(), generate_uid()
+    now = datetime.now()
     out = []
     for n in range(1, images + 1):
         ds = pydicom.dcmread(get_testdata_file("CT_small.dcm"))
         ds.PatientName, ds.PatientID, ds.PatientBirthDate = name, pid, birth
         ds.AccessionNumber, ds.StudyDescription = accession, description
+        ds.SeriesDescription = f"{description} AXIAL"
+        ds.StudyDate = ds.SeriesDate = ds.ContentDate = now.strftime("%Y%m%d")
+        ds.StudyTime = ds.SeriesTime = ds.ContentTime = now.strftime("%H%M%S")
         ds.StudyInstanceUID, ds.SeriesInstanceUID = study_uid, series_uid
         ds.SOPInstanceUID = generate_uid()
         ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
         ds.InstanceNumber = n
+        # each slice 5 mm apart, so viewers see a consistent series instead of copies of one slice
+        x, y, z = (float(v) for v in ds.ImagePositionPatient)
+        ds.ImagePositionPatient = [x, y, z + 5.0 * (n - 1)]
+        ds.SliceLocation = z + 5.0 * (n - 1)
         buf = io.BytesIO()
         ds.save_as(buf)
         out.append(buf.getvalue())

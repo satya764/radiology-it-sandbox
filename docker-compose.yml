@@ -1,7 +1,7 @@
-# Hospital radiology sandbox. Step 1: PACS (Orthanc) with a browser viewer (OHIF).
-# Everything binds to 127.0.0.1, so nothing is reachable from outside this machine.
+# Hospital radiology sandbox. Everything binds to 127.0.0.1, so nothing is reachable from outside this machine.
+# Synthetic data only. Passwords here are for a local sandbox, not for any real deployment.
 services:
-  orthanc:
+  orthanc:                      # PACS: stores images, serves them over DICOM and DICOMweb
     image: orthancteam/orthanc:latest
     container_name: sandbox-pacs
     ports:
@@ -10,7 +10,6 @@ services:
     environment:
       ORTHANC__NAME: "Sandbox PACS"
       ORTHANC__DICOM_AET: "SANDBOX_PACS"
-      # local sandbox only: no login, reachable only from this machine
       ORTHANC__AUTHENTICATION_ENABLED: "false"
       ORTHANC__REMOTE_ACCESS_ALLOWED: "true"
       DICOM_WEB_PLUGIN_ENABLED: "true"
@@ -19,5 +18,37 @@ services:
     volumes:
       - orthanc-db:/var/lib/orthanc/db
 
+  engine:                       # HL7 interface engine (Open Integration Engine, fork of Mirth Connect 4.5.2)
+    image: openintegrationengine/engine:latest
+    container_name: sandbox-engine
+    ports:
+      - "127.0.0.1:8443:8443"   # administrator
+      - "127.0.0.1:6661:6661"   # HL7 v2 over MLLP: the channel you build listens here
+    volumes:
+      - engine-data:/opt/engine/appdata
+
+  db:                           # orders and (later) the broken-study queue and audit log
+    image: postgres:16-alpine
+    container_name: sandbox-db
+    environment:
+      POSTGRES_DB: radiology
+      POSTGRES_USER: radiology
+      POSTGRES_PASSWORD: sandbox-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  orders:                       # order service: receives orders from the engine as JSON
+    build: ./services/orders
+    container_name: sandbox-orders
+    environment:
+      DATABASE_URL: postgresql://radiology:sandbox-only@db:5432/radiology
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on: [db]
+
 volumes:
   orthanc-db:
+  engine-data:
+  db-data:
