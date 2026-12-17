@@ -1,0 +1,23 @@
+# Hospital radiology sandbox. Step 1: PACS (Orthanc) with a browser viewer (OHIF).
+# Everything binds to 127.0.0.1, so nothing is reachable from outside this machine.
+services:
+  orthanc:
+    image: orthancteam/orthanc:latest
+    container_name: sandbox-pacs
+    ports:
+      - "127.0.0.1:8042:8042"   # web UI, REST API, DICOMweb, OHIF viewer
+      - "127.0.0.1:4242:4242"   # DICOM (C-STORE, C-FIND, C-MOVE)
+    environment:
+      ORTHANC__NAME: "Sandbox PACS"
+      ORTHANC__DICOM_AET: "SANDBOX_PACS"
+      # local sandbox only: no login, reachable only from this machine
+      ORTHANC__AUTHENTICATION_ENABLED: "false"
+      ORTHANC__REMOTE_ACCESS_ALLOWED: "true"
+      DICOM_WEB_PLUGIN_ENABLED: "true"
+      OHIF_PLUGIN_ENABLED: "true"
+      ORTHANC__OHIF__DATA_SOURCE: "dicom-web"
+    volumes:
+      - orthanc-db:/var/lib/orthanc/db
+
+volumes:
+  orthanc-db:
