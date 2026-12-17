@@ -3,7 +3,7 @@
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
 detection, DICOM de-identification and an audit trail. Built with synthetic data only.
 
-> Status: step 3 of 6 (broken-study checker).
+> Status: step 4 of 6 (de-identification).
 
 ## Run it
 
@@ -46,7 +46,29 @@ curl -s -X POST http://localhost:8000/issues/1/resolve -H 'Content-Type: applica
      -d '{"note": "Merged into correct patient in PACS"}'
 ```
 
-Re-running the check doesn't duplicate issues. Tests: `uvx pytest -q`
+Re-running the check doesn't duplicate issues.
+
+### De-identify a study for research
+
+```
+uv run scripts/deidentify.py ACC-1001
+```
+
+Orthanc anonymizes the study (PS3.15 Table E.1-1 basic profile). Then `scripts/leakcheck.py`
+checks every file on its own terms: the original name, ID, birth date, accession number and staff
+names must not appear in any tag, nested sequence, private tag or file meta; every instance UID
+must be new; the file must say `PatientIdentityRemoved = YES`; and anything flagged with text
+burned into the pixels is refused. One leak and nothing is exported. The anonymized copy is
+deleted from the PACS either way.
+
+Not covered: identifiers burned into pixels without the `BurnedInAnnotation` flag (needs OCR), and
+face reconstruction from head CT/MR. Don't treat this as a full HIPAA Safe Harbor review.
+
+### Tests
+
+```
+uvx --with pydicom pytest -q
+```
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building this.
 
@@ -55,6 +77,6 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building thi
 1. PACS (Orthanc) and zero-footprint viewer (OHIF) **(done)**
 2. HL7 v2 orders through an interface engine (Open Integration Engine, the open-source fork of Mirth Connect 4.5.2) **(done)**
 3. Broken-study checker: missing accession number, mismatched patient ID, no matching or cancelled order, logged to a SQL queue **(done)**
-4. De-identification following the DICOM basic confidentiality profile, with tests that no identifiers leak
+4. De-identification following the DICOM basic confidentiality profile, with tests that no identifiers leak **(done)**
 5. Append-only audit log of every ingest, view and de-identification
 6. Demo GIF and troubleshooting guide
