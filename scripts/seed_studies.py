@@ -7,8 +7,9 @@
 No real patient data: every image starts from pydicom's bundled test file, and every name, ID and
 date below is invented.
 
-Run: uv run scripts/seed_studies.py            normal studies for ACC-1001..1003
-     uv run scripts/seed_studies.py --broken   studies with the mistakes the checker should catch
+Run: uv run scripts/seed_studies.py                  normal studies
+     uv run scripts/seed_studies.py --broken         studies with the mistakes the checker should catch
+     uv run scripts/seed_studies.py --only ACC-1007  one study by accession number
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ PATIENTS = [
     ("DOE^JANE", "SYN-0001", "19800101", "ACC-1001", "CT CHEST WITHOUT CONTRAST"),
     ("ROE^RICHARD", "SYN-0002", "19750615", "ACC-1002", "CT ABDOMEN PELVIS"),
     ("POE^PAT", "SYN-0003", "19920930", "ACC-1003", "CT HEAD"),
+    ("LOE^LEE", "SYN-0006", "19900303", "ACC-1007", "CT HEAD"),
 ]
 
 # Mistakes that happen at the scanner, one per row.
@@ -71,7 +73,12 @@ def main() -> int:
     except requests.RequestException as err:
         print(f"Orthanc is not reachable at {ORTHANC}: {err}\nStart it with: docker compose up -d")
         return 1
-    for patient in BROKEN if "--broken" in sys.argv else PATIENTS:
+    if "--only" in sys.argv:
+        wanted = sys.argv[sys.argv.index("--only") + 1]
+        chosen = [p for p in PATIENTS + BROKEN if p[3] == wanted]
+    else:
+        chosen = BROKEN if "--broken" in sys.argv else PATIENTS
+    for patient in chosen:
         for blob in make_study(*patient):
             r = requests.post(f"{ORTHANC}/instances", data=blob, headers={"Content-Type": "application/dicom"}, timeout=30)
             r.raise_for_status()

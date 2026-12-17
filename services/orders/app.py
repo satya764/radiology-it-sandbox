@@ -10,9 +10,11 @@ import os
 import time
 import urllib.request
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -50,6 +52,25 @@ CREATE TABLE IF NOT EXISTS study_issues (
     resolved_note TEXT,
     UNIQUE (orthanc_id, issue)
 );
+
+-- Who did what to which order or study. Rows can be added, never changed or removed:
+-- the triggers below reject UPDATE, DELETE and TRUNCATE, even from the table owner.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id      BIGSERIAL PRIMARY KEY,
+    at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor   TEXT NOT NULL,
+    action  TEXT NOT NULL,
+    subject TEXT,
+    detail  JSONB NOT NULL DEFAULT '{}'
+);
+CREATE OR REPLACE FUNCTION audit_log_reject() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_log is append-only: % not allowed', TG_OP;
+END $$;
+CREATE OR REPLACE TRIGGER audit_log_no_change BEFORE UPDATE OR DELETE ON audit_log
+    FOR EACH ROW EXECUTE FUNCTION audit_log_reject();
+CREATE OR REPLACE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_reject();
 """
 
 
@@ -68,11 +89,25 @@ class Order(BaseModel):
 
 
 class Resolution(BaseModel):
+    by: str = Field(min_length=1)
     note: str = Field(min_length=1)
+
+
+class AuditEvent(BaseModel):
+    """Events reported by other systems. The service logs its own events directly."""
+    actor: str = Field(min_length=1)
+    action: Literal["study_received", "study_deidentified", "deidentify_blocked"]
+    subject: str | None = None
+    detail: dict = {}
 
 
 def connect() -> psycopg.Connection:
     return psycopg.connect(DATABASE_URL, autocommit=True)
+
+
+def audit(db, actor: str, action: str, subject: str | None, detail: dict) -> None:
+    db.execute("INSERT INTO audit_log (actor, action, subject, detail) VALUES (%s, %s, %s, %s)",
+               (actor, action, subject, Jsonb(detail)))
 
 
 def create_schema() -> None:
@@ -103,7 +138,7 @@ def health() -> dict:
 @app.post("/orders")
 def receive_order(order: Order) -> dict:
     status = "cancelled" if order.order_control.upper() == "CA" else "ordered"
-    with connect() as conn:
+    with connect() as conn, conn.transaction():
         conn.execute(
             """INSERT INTO orders (accession, patient_id, patient_name, birth_date, procedure_code,
                                    procedure_text, modality, ordering_provider, status)
@@ -117,6 +152,8 @@ def receive_order(order: Order) -> dict:
             (order.accession, order.patient_id, order.patient_name, order.birth_date, order.procedure_code,
              order.procedure_text, order.modality, order.ordering_provider, status),
         )
+        audit(conn, "interface-engine", f"order_{status}", order.accession,
+              {"patient_id": order.patient_id, "procedure": order.procedure_text})
     return {"accession": order.accession, "status": status}
 
 
@@ -143,7 +180,7 @@ def run_checks() -> dict:
             studies = json.load(r)
     except OSError as err:
         raise HTTPException(status_code=502, detail=f"PACS not reachable: {err}") from err
-    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+    with connect() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         orders = {row["accession"]: row for row in cur.execute("SELECT * FROM orders").fetchall()}
         new = 0
         for i in find_issues(studies, orders):
@@ -153,6 +190,7 @@ def run_checks() -> dict:
                 (i.orthanc_id, i.study_uid, i.accession, i.issue, i.detail),
             )
             new += cur.rowcount
+        audit(cur, "checker", "checks_run", None, {"studies_checked": len(studies), "new_issues": new})
     return {"studies_checked": len(studies), "new_issues": new}
 
 
@@ -165,8 +203,8 @@ def list_issues(include_resolved: bool = False) -> list[dict]:
 
 @app.post("/issues/{issue_id}/resolve")
 def resolve_issue(issue_id: int, body: Resolution) -> dict:
-    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
-        row = cur.execute("SELECT resolved_at FROM study_issues WHERE id = %s", (issue_id,)).fetchone()
+    with connect() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        row = cur.execute("SELECT * FROM study_issues WHERE id = %s FOR UPDATE", (issue_id,)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="No issue with that id.")
         if row["resolved_at"] is not None:
@@ -174,4 +212,22 @@ def resolve_issue(issue_id: int, body: Resolution) -> dict:
         cur.execute(
             "UPDATE study_issues SET resolved_at = now(), resolved_note = %s WHERE id = %s", (body.note, issue_id)
         )
+        audit(cur, body.by, "issue_resolved", row["accession"],
+              {"issue_id": issue_id, "issue": row["issue"], "note": body.note})
     return {"id": issue_id, "resolved": True}
+
+
+@app.post("/audit")
+def record_event(event: AuditEvent) -> dict:
+    with connect() as conn:
+        audit(conn, event.actor, event.action, event.subject, event.detail)
+    return {"recorded": True}
+
+
+@app.get("/audit")
+def read_audit(subject: str | None = None, limit: int = 100) -> list[dict]:
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        if subject:
+            return cur.execute("SELECT * FROM audit_log WHERE subject = %s ORDER BY id DESC LIMIT %s",
+                               (subject, limit)).fetchall()
+        return cur.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT %s", (limit,)).fetchall()

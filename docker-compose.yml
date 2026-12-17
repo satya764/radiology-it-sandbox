@@ -15,8 +15,11 @@ services:
       DICOM_WEB_PLUGIN_ENABLED: "true"
       OHIF_PLUGIN_ENABLED: "true"
       ORTHANC__OHIF__DATA_SOURCE: "dicom-web"
+      ORTHANC__LUA_SCRIPTS: '["/etc/orthanc/lua/audit.lua"]'   # reports received studies to the audit log
+      ORTHANC__STABLE_AGE: "10"
     volumes:
       - orthanc-db:/var/lib/orthanc/db
+      - ./pacs/audit.lua:/etc/orthanc/lua/audit.lua:ro
 
   engine:                       # HL7 interface engine (Open Integration Engine, fork of Mirth Connect 4.5.2)
     image: openintegrationengine/engine:latest
@@ -27,7 +30,7 @@ services:
     volumes:
       - engine-data:/opt/engine/appdata
 
-  db:                           # orders and (later) the broken-study queue and audit log
+  db:                           # orders, the broken-study queue and the audit log
     image: postgres:16-alpine
     container_name: sandbox-db
     environment:

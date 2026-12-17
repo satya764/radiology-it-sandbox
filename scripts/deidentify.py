@@ -24,12 +24,19 @@ import requests
 from leakcheck import find_leaks, identifiers
 
 ORTHANC = "http://localhost:8042"
+ORDERS = "http://localhost:8000"
 EXPORTS = Path(__file__).resolve().parent.parent / "exports"
 
 
 def read(instance_id: str) -> tuple[bytes, pydicom.Dataset]:
     raw = requests.get(f"{ORTHANC}/instances/{instance_id}/file", timeout=30).content
     return raw, pydicom.dcmread(io.BytesIO(raw))
+
+
+def audit(action: str, accession: str, detail: dict) -> None:
+    """Record the export (or the refusal) in the audit log. No audit row, no export."""
+    event = {"actor": "deidentify.py", "action": action, "subject": accession, "detail": detail}
+    requests.post(f"{ORDERS}/audit", json=event, timeout=10).raise_for_status()
 
 
 def main() -> int:
@@ -62,11 +69,15 @@ def main() -> int:
         requests.delete(f"{ORTHANC}/studies/{anon_id}", timeout=30)
 
     if leaks:
+        audit("deidentify_blocked", accession, {"leaks": len(leaks)})
         print(f"LEAKS FOUND in {accession}, nothing exported:")
         print("\n".join(f"  {line}" for line in leaks))
         return 2
     first = files[0][0]
     out = EXPORTS / str(first.PatientID) / str(first.StudyInstanceUID)
+    # the audit row links accession to pseudonym; it stays inside the hospital, the export doesn't carry it
+    audit("study_deidentified", accession, {"pseudonym": str(first.PatientID), "files": len(files),
+                                            "method": str(first.get("DeidentificationMethod", ""))})
     out.mkdir(parents=True, exist_ok=True)
     for ds, raw in files:
         (out / f"{ds.SOPInstanceUID}.dcm").write_bytes(raw)
