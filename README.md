@@ -1,7 +1,12 @@
 # Radiology IT sandbox
 
+[![tests](https://github.com/satya764/radiology-it-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/satya764/radiology-it-sandbox/actions/workflows/ci.yml)
+
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
-detection, DICOM de-identification and an audit trail. Synthetic data only, no real patients.
+detection, DICOM de-identification and an audit trail.
+
+**Synthetic data only: no PHI, no real patient images.** Every image is built from pydicom's
+bundled test file, and every name, ID and date is made up.
 
 ```mermaid
 flowchart LR
@@ -29,6 +34,21 @@ sends good and broken studies, runs the check, fixes one issue, exports one stud
 and prints its audit trail. Takes about a minute, most of it waiting for the engine to start.
 
 <img src="docs/demo.gif" alt="scripts/demo.sh running end to end" width="720">
+
+A seeded CT study in the OHIF viewer:
+
+<img src="docs/ohif-viewer.png" alt="Synthetic CT study open in the OHIF viewer" width="720">
+
+The OHIF study list after the demo. The mistakes are visible if you know where to look: Jane Doe
+has a study filed under Richard Roe's accession ACC-1002, and Richard has a CT chest with no
+accession at all. The checker finds these without anyone reading the list.
+
+<img src="docs/ohif-study-list.png" alt="OHIF study list with a mismatched and a missing accession number" width="720">
+
+The parts that handle failure: four kinds of broken study caught, a research export checked for
+leaks, and Postgres refusing to delete the audit trail.
+
+<img src="docs/failure-handling.png" alt="Broken-study queue, leak-checked export, audit log refusing DELETE" width="720">
 
 - OHIF viewer: http://localhost:8042/ohif/
 - Orthanc (PACS): http://localhost:8042/ui/app/
@@ -82,6 +102,14 @@ deleted from the PACS either way.
 
 Not covered: identifiers burned into pixels without the `BurnedInAnnotation` flag (needs OCR), and
 face reconstruction from head CT/MR. Don't treat this as a full HIPAA Safe Harbor review.
+
+### Compliance scope
+
+This is a learning sandbox, not a compliance product, and nothing here has been audited. The
+de-identification follows the DICOM basic profile; HIPAA Safe Harbor asks for more (all dates
+except the year, burned-in text, full-face images). The audit log is the kind of control HIPAA's
+audit-controls standard (45 CFR 164.312(b)) calls for, but a real deployment would also need
+access control, log retention and review.
 
 ### Audit log
 

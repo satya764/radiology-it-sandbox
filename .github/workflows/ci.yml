@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:  # same image and credentials as docker-compose.yml, so the audit-log tests run too
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: radiology
+          POSTGRES_USER: radiology
+          POSTGRES_PASSWORD: sandbox-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://radiology:sandbox-only@localhost:5432/radiology
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pydicom "psycopg[binary]" fastapi
+      - name: Create the database schema the way the orders service does
+        working-directory: services/orders
+        run: python -c "from app import create_schema; create_schema()"
+      - run: pytest -q
+      - name: Compose file is valid
+        run: docker compose config -q
