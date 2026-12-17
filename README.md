@@ -3,6 +3,8 @@
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
 detection, DICOM de-identification and an audit trail. Synthetic data only, no real patients.
 
+![scripts/demo.sh running end to end](docs/demo.gif)
+
 ```mermaid
 flowchart LR
     EHR["Fake EHR<br/>send_order.py"] -- "HL7 ORM^O01<br/>MLLP :6661" --> OIE["Interface engine<br/>Open Integration Engine"]
