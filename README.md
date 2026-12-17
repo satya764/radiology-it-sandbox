@@ -1,25 +1,42 @@
 # Radiology IT sandbox
 
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
-detection, DICOM de-identification and an audit trail. Built with synthetic data only.
+detection, DICOM de-identification and an audit trail. Synthetic data only, no real patients.
 
-> Status: step 5 of 6 (audit log).
+```mermaid
+flowchart LR
+    EHR["Fake EHR<br/>send_order.py"] -- "HL7 ORM^O01<br/>MLLP :6661" --> OIE["Interface engine<br/>Open Integration Engine"]
+    OIE -- "JSON POST" --> API["Orders API<br/>FastAPI"]
+    API --- DB[("Postgres<br/>orders, issues,<br/>audit_log")]
+    SCAN["Scanner<br/>seed_studies.py"] -- "DICOM" --> PACS["PACS<br/>Orthanc"]
+    PACS --- OHIF["OHIF viewer"]
+    PACS -- "study received" --> API
+    API -- "checks/run" --> PACS
+    PACS -- "anonymize" --> DEID["deidentify.py<br/>+ leak check"]
+    DEID --> EXP["exports/"]
+```
 
-## Run it
+## Run the whole thing
+
+Needs Docker, [uv](https://docs.astral.sh/uv/) and Python 3.
 
 ```
-docker compose up -d
-uv run scripts/seed_studies.py
+scripts/demo.sh
 ```
 
-- Orthanc (PACS): http://localhost:8042/ui/app/
+Starts a clean sandbox (this wipes earlier sandbox data), loads the HL7 channel, sends orders,
+sends good and broken studies, runs the check, fixes one issue, exports one study for research
+and prints its audit trail. Takes about 2 minutes, most of it waiting for the engine to start.
+
 - OHIF viewer: http://localhost:8042/ohif/
-- Orders API: http://localhost:8000/orders
-- Interface engine admin: `python3 scripts/admin_client.py` (needs Java 17), server `https://127.0.0.1:8443`
+- Orthanc (PACS): http://localhost:8042/ui/app/
+- Orders API docs: http://localhost:8000/docs
+- Interface engine admin: `python3 scripts/admin_client.py` (needs Java 17), server
+  `https://127.0.0.1:8443`, login `admin` / `admin` on a fresh sandbox
 
-### Load the HL7 channel
+To load the HL7 channel without the demo: `scripts/load_channel.sh`.
 
-In the admin client: Channels > Import Channel > `engine/channels/radiology-orders.xml`, then Deploy.
+## How each piece works
 
 ### Send an order
 
@@ -89,11 +106,11 @@ DATABASE_URL=postgresql://radiology:sandbox-only@localhost:5432/radiology \
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building this.
 
-## Steps
+## Build order
 
 1. PACS (Orthanc) and zero-footprint viewer (OHIF) **(done)**
 2. HL7 v2 orders through an interface engine (Open Integration Engine, the open-source fork of Mirth Connect 4.5.2) **(done)**
 3. Broken-study checker: missing accession number, mismatched patient ID, no matching or cancelled order, logged to a SQL queue **(done)**
 4. De-identification following the DICOM basic confidentiality profile, with tests that no identifiers leak **(done)**
 5. Append-only audit log of orders, ingests, checks, fixes and de-identification **(done)**
-6. Demo GIF and troubleshooting guide
+6. One-command demo and troubleshooting guide **(done)**
