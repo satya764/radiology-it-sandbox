@@ -3,8 +3,6 @@
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
 detection, DICOM de-identification and an audit trail. Synthetic data only, no real patients.
 
-![scripts/demo.sh running end to end](docs/demo.gif)
-
 ```mermaid
 flowchart LR
     EHR["Fake EHR<br/>send_order.py"] -- "HL7 ORM^O01<br/>MLLP :6661" --> OIE["Interface engine<br/>Open Integration Engine"]
@@ -28,7 +26,9 @@ scripts/demo.sh
 
 Starts a clean sandbox (this wipes earlier sandbox data), loads the HL7 channel, sends orders,
 sends good and broken studies, runs the check, fixes one issue, exports one study for research
-and prints its audit trail. Takes about 2 minutes, most of it waiting for the engine to start.
+and prints its audit trail. Takes about a minute, most of it waiting for the engine to start.
+
+<img src="docs/demo.gif" alt="scripts/demo.sh running end to end" width="720">
 
 - OHIF viewer: http://localhost:8042/ohif/
 - Orthanc (PACS): http://localhost:8042/ui/app/
