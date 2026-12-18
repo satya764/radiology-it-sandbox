@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+import drafts
 from checks import find_issues
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -51,6 +52,21 @@ CREATE TABLE IF NOT EXISTS study_issues (
     resolved_at   TIMESTAMPTZ,
     resolved_note TEXT,
     UNIQUE (orthanc_id, issue)
+);
+
+-- AI-drafted fix notes. The model only suggests; a named person approves, edits or rejects.
+CREATE TABLE IF NOT EXISTS issue_drafts (
+    id          SERIAL PRIMARY KEY,
+    issue_id    INT NOT NULL REFERENCES study_issues(id),
+    model       TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    note        TEXT NOT NULL,
+    confidence  REAL NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending, approved, edited, rejected
+    decided_by  TEXT,
+    final_note  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at  TIMESTAMPTZ
 );
 
 -- Who did what to which order or study. Rows can be added, never changed or removed:
@@ -91,6 +107,12 @@ class Order(BaseModel):
 class Resolution(BaseModel):
     by: str = Field(min_length=1)
     note: str = Field(min_length=1)
+
+
+class Decision(BaseModel):
+    by: str = Field(min_length=1)
+    decision: Literal["approve", "edit", "reject"]
+    note: str | None = None  # required for edit (the corrected note) and reject (why)
 
 
 class AuditEvent(BaseModel):
@@ -231,3 +253,74 @@ def read_audit(subject: str | None = None, limit: int = 100) -> list[dict]:
             return cur.execute("SELECT * FROM audit_log WHERE subject = %s ORDER BY id DESC LIMIT %s",
                                (subject, limit)).fetchall()
         return cur.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT %s", (limit,)).fetchall()
+
+
+@app.post("/issues/{issue_id}/draft")
+def draft_fix(issue_id: int) -> dict:
+    """Ask the model for a suggested fix. The issue stays open until a person decides."""
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        issue = cur.execute("SELECT * FROM study_issues WHERE id = %s", (issue_id,)).fetchone()
+        if issue is None:
+            raise HTTPException(status_code=404, detail="No issue with that id.")
+        if issue["resolved_at"] is not None:
+            raise HTTPException(status_code=409, detail="Issue is already resolved.")
+        order = None
+        if issue["accession"]:
+            order = cur.execute("SELECT * FROM orders WHERE accession = %s", (issue["accession"],)).fetchone()
+    ctx = drafts.context(issue, order)
+    try:
+        raw = drafts.ask_model(ctx)
+    except Exception as err:  # no key, network, rate limit: the human queue still works without AI
+        raise HTTPException(status_code=503, detail=f"Drafting unavailable: {err}") from err
+    try:
+        d = drafts.parse(raw, ctx)
+    except drafts.DraftRejected as err:
+        with connect() as conn:  # logged outside any transaction so the 422 below can't roll it back
+            audit(conn, "drafter", "draft_rejected_by_check", issue["accession"],
+                  {"issue_id": issue_id, "reason": str(err), "model": drafts.MODEL})
+        raise HTTPException(status_code=422, detail=f"Draft failed checks: {err}") from err
+    with connect() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        row = cur.execute(
+            """INSERT INTO issue_drafts (issue_id, model, action, note, confidence)
+               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+            (issue_id, drafts.MODEL, d.action, d.note, d.confidence),
+        ).fetchone()
+        audit(cur, "drafter", "draft_created", issue["accession"],
+              {"issue_id": issue_id, "draft_id": row["id"], "action": d.action, "confidence": d.confidence,
+               "model": drafts.MODEL})
+    return {"draft_id": row["id"], "issue_id": issue_id, "action": d.action,
+            "action_text": drafts.ACTIONS[d.action], "note": d.note, "confidence": d.confidence,
+            "status": "pending"}
+
+
+@app.get("/issues/{issue_id}/drafts")
+def list_drafts(issue_id: int) -> list[dict]:
+    with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute("SELECT * FROM issue_drafts WHERE issue_id = %s ORDER BY id", (issue_id,)).fetchall()
+
+
+@app.post("/drafts/{draft_id}/decide")
+def decide_draft(draft_id: int, body: Decision) -> dict:
+    """approve: close the issue with the AI note. edit: close it with the person's note.
+    reject: keep the issue open and record why."""
+    if body.decision in ("edit", "reject") and not (body.note or "").strip():
+        raise HTTPException(status_code=422, detail=f"A note is required to {body.decision}.")
+    with connect() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        d = cur.execute("SELECT * FROM issue_drafts WHERE id = %s FOR UPDATE", (draft_id,)).fetchone()
+        if d is None:
+            raise HTTPException(status_code=404, detail="No draft with that id.")
+        if d["status"] != "pending":
+            raise HTTPException(status_code=409, detail=f"Draft was already {d['status']}.")
+        issue = cur.execute("SELECT * FROM study_issues WHERE id = %s FOR UPDATE", (d["issue_id"],)).fetchone()
+        if issue["resolved_at"] is not None:
+            raise HTTPException(status_code=409, detail="Issue is already resolved.")
+        status = {"approve": "approved", "edit": "edited", "reject": "rejected"}[body.decision]
+        final = d["note"] if body.decision == "approve" else body.note.strip()
+        cur.execute("UPDATE issue_drafts SET status = %s, decided_by = %s, final_note = %s, decided_at = now() "
+                    "WHERE id = %s", (status, body.by, final, draft_id))
+        if body.decision != "reject":
+            cur.execute("UPDATE study_issues SET resolved_at = now(), resolved_note = %s WHERE id = %s",
+                        (final, issue["id"]))
+        audit(cur, body.by, f"draft_{status}", issue["accession"],
+              {"issue_id": issue["id"], "draft_id": draft_id, "ai_note": d["note"], "final_note": final})
+    return {"draft_id": draft_id, "status": status, "issue_resolved": body.decision != "reject"}

@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest pydicom "psycopg[binary]" fastapi
+      - run: pip install pytest pydicom "psycopg[binary]" fastapi httpx2
       - name: Create the database schema the way the orders service does
         working-directory: services/orders
         run: python -c "from app import create_schema; create_schema()"

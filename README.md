@@ -87,6 +87,31 @@ curl -s -X POST http://localhost:8000/issues/1/resolve -H 'Content-Type: applica
 
 Re-running the check doesn't duplicate issues.
 
+### AI-drafted fixes, approved by a person
+
+A language model can suggest how to fix an issue in the queue. It never closes one: a named person
+approves the note, edits it, or rejects it, and every step lands in the audit log.
+
+```
+curl -s -X POST http://localhost:8000/issues/2/draft            # model suggests an action and a note
+curl -s -X POST http://localhost:8000/drafts/1/decide -H 'Content-Type: application/json' \
+     -d '{"by": "imaging-tech-1", "decision": "approve"}'      # or "edit" / "reject" with a "note"
+```
+
+What keeps the model in bounds:
+
+- It sees the issue type, detail, accession numbers, patient IDs and order status. Never names
+  or birth dates (tested).
+- It must pick one action from a fixed list (move to correct patient, add accession from RIS,
+  find or create order, review cancelled exam, fix patient ID, escalate).
+- If its note mentions an accession number or patient ID that wasn't in the issue, the draft is
+  thrown out before anyone sees it, and the rejection is logged.
+- No API key, timeout or outage returns 503. The queue still works by hand.
+
+By default it runs a local model through [Ollama](https://ollama.com) (`ollama pull qwen3:8b`), so
+nothing leaves the machine, the way many hospitals want it. To use Claude instead, set
+`DRAFT_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `.env` (see `.env.example`).
+
 ### De-identify a study for research
 
 ```
@@ -130,8 +155,10 @@ authorization plugin in front of DICOMweb.
 ```
 uvx --with pydicom pytest -q        # unit tests; DB tests skip
 
-DATABASE_URL=postgresql://radiology:sandbox-only@localhost:5432/radiology \
-    uvx --with pydicom --with "psycopg[binary]" pytest -q   # plus the audit-log tests
+# plus the audit-log and AI review-flow tests, in a separate database so the demo data stays clean
+docker compose exec db createdb -U radiology radiology_test    # once
+DATABASE_URL=postgresql://radiology:sandbox-only@localhost:5432/radiology_test \
+    uvx --with pydicom --with "psycopg[binary]" --with fastapi --with httpx2 pytest -q
 ```
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building this.
