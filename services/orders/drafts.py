@@ -37,6 +37,8 @@ Only mention accession numbers and patient IDs that appear in the issue. If unsu
     ", ".join(f'"{a}"' for a in ACTIONS),
 )
 
+# Identifier formats used in this sandbox. A real deployment must swap in the hospital's own accession and
+# MRN formats, or the invented-identifier check below quietly stops catching anything.
 ACC = re.compile(r"\bACC-\d+\b")
 PID = re.compile(r"\bSYN-\d+\b")
 
