@@ -3,7 +3,8 @@
 [![tests](https://github.com/satya764/radiology-it-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/satya764/radiology-it-sandbox/actions/workflows/ci.yml)
 
 A hospital radiology workflow on one machine: order to image to radiologist, with broken-study
-detection, DICOM de-identification and an audit trail.
+detection, DICOM de-identification and an audit trail. When a study doesn't match its order, a local
+language model drafts the fix and a named person approves, edits or rejects it.
 
 **Synthetic data only: no PHI, no real patient images.** Every image is built from pydicom's
 bundled test file, and every name, ID and date is made up.
@@ -17,6 +18,8 @@ flowchart LR
     PACS --- OHIF["OHIF viewer"]
     PACS -- "study received" --> API
     API -- "checks/run" --> PACS
+    API -- "draft a fix" --> LLM["Local LLM<br/>Ollama"]
+    LLM -- "approve / edit / reject" --> TECH["Imaging tech"]
     PACS -- "anonymize" --> DEID["deidentify.py<br/>+ leak check"]
     DEID --> EXP["exports/"]
 ```
@@ -171,3 +174,4 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building thi
 4. De-identification following the DICOM basic confidentiality profile, with tests that no identifiers leak **(done)**
 5. Append-only audit log of orders, ingests, checks, fixes and de-identification **(done)**
 6. One-command demo and troubleshooting guide **(done)**
+7. AI-drafted fixes for broken studies, approved by a person; the model never sees names or birth dates **(done)**
