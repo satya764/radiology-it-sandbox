@@ -51,5 +51,10 @@ JAVA_HOME=/path/to/zulu17-fx/Contents/Home python3 scripts/admin_client.py
 ```
 
 Tested on an M-series Mac: Temurin 17 fails with "No toolkit found", Zulu 17.0.21 FX reaches the
-Dashboard. Without a JavaFX JDK, `scripts/admin_client.py` falls back to swapping in the official JavaFX
+Dashboard.
+
+**Upstream:** this is [OpenIntegrationEngine/engine#277](https://github.com/OpenIntegrationEngine/engine/issues/277),
+fixed in 4.7.0. It shows up here because `openintegrationengine/engine:latest` on Docker Hub is still 4.5.2
+([#721](https://github.com/OpenIntegrationEngine/engine/issues/721), where I added this case and the missing
+arm64 image). Without a JavaFX JDK, `scripts/admin_client.py` falls back to swapping in the official JavaFX
 17 jars from Maven Central (Apple Silicon only).
