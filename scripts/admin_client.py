@@ -3,6 +3,7 @@
 
 Pulls the client jars from the running engine and launches them on Java 17.
 Usage: python3 scripts/admin_client.py
+       JAVA_HOME=/path/to/zulu17-fx python3 scripts/admin_client.py   # a Java with JavaFX built in
 """
 import os
 import platform
@@ -17,8 +18,7 @@ ENGINE = os.environ.get("ENGINE_URL", "https://127.0.0.1:8443")
 CACHE = Path(__file__).resolve().parent.parent / ".admin-client"
 TLS = ssl._create_unverified_context()  # engine uses a self-signed cert; local only
 
-# The engine ships an openjfx.jar without Apple Silicon natives, so on arm64 Macs
-# the client dies after login with "No toolkit found". Use the official builds instead.
+# Fallback when the Java in use has no JavaFX (see main()).
 FX_VERSION = "17.0.13"
 FX_MODULES = ["base", "graphics", "controls", "swing", "media", "web"]
 
@@ -62,7 +62,17 @@ def main():
         if not dest.exists():
             dest.write_bytes(get(url))
         classpath.append(str(dest))
-    if platform.system() == "Darwin" and platform.machine() == "arm64":
+    # The client needs a Java with JavaFX built in (the project itself uses Zulu 17 FX, see its .sdkmanrc).
+    # The engine's openjfx.jar holds JavaFX classes but no native libraries, so on a plain JDK the client
+    # fails after login with "No toolkit found". Use JAVA_HOME if it has JavaFX; otherwise fetch the
+    # official JavaFX jars for this platform.
+    java_home = os.environ.get("JAVA_HOME") or subprocess.check_output(
+        ["/usr/libexec/java_home", "-v", "17"], text=True).strip()
+    modules = subprocess.run([f"{java_home}/bin/java", "--list-modules"], capture_output=True, text=True).stdout
+    if "javafx.graphics" in modules:
+        print(f"Using JavaFX built into {java_home}")
+    elif platform.system() == "Darwin" and platform.machine() == "arm64":
+        print(f"{java_home} has no JavaFX: adding the JavaFX {FX_VERSION} jars for Apple Silicon")
         classpath = [p for p in classpath if not p.endswith("openjfx.jar")]
         for m in FX_MODULES:
             name = f"javafx-{m}-{FX_VERSION}-mac-aarch64.jar"
@@ -72,9 +82,10 @@ def main():
                 with urllib.request.urlopen(url) as r:
                     dest.write_bytes(r.read())
             classpath.append(str(dest))
+    else:
+        print(f"Warning: {java_home} has no JavaFX; the client will likely fail with 'No toolkit found'.")
     print(f"{len(classpath)} jars ready in {CACHE}")
 
-    java_home = subprocess.check_output(["/usr/libexec/java_home", "-v", "17"], text=True).strip()
     subprocess.run([
         f"{java_home}/bin/java", "-Xmx512m", *vm_args.split(),
         "-cp", os.pathsep.join(classpath),

@@ -33,14 +33,23 @@ ImagePositionPatient.
 
 **Fix:** use `https://127.0.0.1:8443` as the server address.
 
-## Admin client on Apple Silicon: "No toolkit found" right after login
+## Admin client: "No toolkit found" right after login
 
 **Symptom:** login succeeds, then `RuntimeException: No toolkit found` /
 `Error initializing QuantumRenderer: no suitable pipeline found`.
 
-**Cause:** the `openjfx.jar` the engine serves has no arm64 macOS native libraries. OpenWebStart
-also failed to register the local Java 17 install.
+**Cause:** the client needs a Java with JavaFX built in. The `openjfx.jar` the engine serves holds JavaFX
+classes but no native libraries (checked: 0 `.dylib`/`.so`/`.dll` inside), so on a plain JDK such as
+Temurin it can't draw anything. The project itself develops on Zulu 17 FX (its `.sdkmanrc` says
+`java=17.0.17.fx-zulu`), but the README doesn't say the client needs it. This isn't specific to Apple
+Silicon; any JDK without JavaFX fails the same way. OpenWebStart also failed to register the local JDK.
 
-**Fix:** `python3 scripts/admin_client.py`. It downloads the client jars from the engine, swaps
-`openjfx.jar` for the official JavaFX 17 `mac-aarch64` jars from Maven Central, and starts the client
-on Java 17 (`brew install --cask temurin@17`).
+**Fix:** download Azul Zulu 17, package "JDK FX", for your OS from azul.com/downloads, then
+
+```
+JAVA_HOME=/path/to/zulu17-fx/Contents/Home python3 scripts/admin_client.py
+```
+
+Tested on an M-series Mac: Temurin 17 fails with "No toolkit found", Zulu 17.0.21 FX reaches the
+Dashboard. Without a JavaFX JDK, `scripts/admin_client.py` falls back to swapping in the official JavaFX
+17 jars from Maven Central (Apple Silicon only).
