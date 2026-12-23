@@ -10,6 +10,7 @@ import os
 import time
 import urllib.request
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Literal
 
 import psycopg
@@ -38,6 +39,9 @@ CREATE TABLE IF NOT EXISTS orders (
     received_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- When the EHR sent the message that last changed this order (HL7 MSH-7). A replayed older
+-- message must not overwrite a newer one, e.g. a stuck order replayed after its cancel.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS message_time TIMESTAMPTZ;
 
 -- Work queue for the imaging team: one row per problem per study. Re-running the check
 -- doesn't add duplicates; a fixed problem is closed by hand with a note.
@@ -102,6 +106,8 @@ class Order(BaseModel):
     ordering_provider: str | None = None
     # HL7 ORC-1 order control: NW = new order, CA = cancel. Others are stored as an update.
     order_control: str = "NW"
+    # HL7 MSH-7, when the EHR sent the message: YYYYMMDDHHMM[SS[.S...]][+/-ZZZZ]
+    message_time: str | None = None
 
 
 class Resolution(BaseModel):
@@ -121,6 +127,28 @@ class AuditEvent(BaseModel):
     action: Literal["study_received", "study_deidentified", "deidentify_blocked"]
     subject: str | None = None
     detail: dict = {}
+
+
+def parse_hl7_time(ts: str | None) -> datetime | None:
+    """HL7 v2 timestamp to datetime. No offset given: treated as UTC. Unreadable: None."""
+    if not ts:
+        return None
+    zone = timezone.utc
+    for sign in "+-":
+        if sign in ts[8:]:
+            ts, offset = ts[:ts.rindex(sign)], ts[ts.rindex(sign):]
+            try:
+                zone = datetime.strptime(offset, "%z").tzinfo
+            except ValueError:
+                return None
+            break
+    ts = ts.split(".")[0]
+    for fmt in ("%Y%m%d%H%M%S", "%Y%m%d%H%M", "%Y%m%d"):
+        try:
+            return datetime.strptime(ts, fmt).replace(tzinfo=zone)
+        except ValueError:
+            continue
+    return None
 
 
 def connect() -> psycopg.Connection:
@@ -160,20 +188,37 @@ def health() -> dict:
 @app.post("/orders")
 def receive_order(order: Order) -> dict:
     status = "cancelled" if order.order_control.upper() == "CA" else "ordered"
+    sent = parse_hl7_time(order.message_time)
     with connect() as conn, conn.transaction():
-        conn.execute(
+        # The upsert covers duplicates. The WHERE covers replays: a cancelled order stays
+        # cancelled, and a message older than the one already applied changes nothing.
+        applied = conn.execute(
             """INSERT INTO orders (accession, patient_id, patient_name, birth_date, procedure_code,
-                                   procedure_text, modality, ordering_provider, status)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                   procedure_text, modality, ordering_provider, status, message_time)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (accession) DO UPDATE SET
                    patient_id = EXCLUDED.patient_id, patient_name = EXCLUDED.patient_name,
                    birth_date = EXCLUDED.birth_date, procedure_code = EXCLUDED.procedure_code,
                    procedure_text = EXCLUDED.procedure_text, modality = EXCLUDED.modality,
                    ordering_provider = EXCLUDED.ordering_provider, status = EXCLUDED.status,
-                   updated_at = now()""",
+                   message_time = EXCLUDED.message_time, updated_at = now()
+               WHERE orders.status <> 'cancelled'
+                 AND (orders.message_time IS NULL OR EXCLUDED.message_time IS NULL
+                      OR EXCLUDED.message_time >= orders.message_time)
+               RETURNING accession""",
             (order.accession, order.patient_id, order.patient_name, order.birth_date, order.procedure_code,
-             order.procedure_text, order.modality, order.ordering_provider, status),
-        )
+             order.procedure_text, order.modality, order.ordering_provider, status, sent),
+        ).fetchone()
+        if applied is None:
+            current = conn.execute("SELECT status, message_time FROM orders WHERE accession = %s",
+                                   (order.accession,)).fetchone()
+            # Still a success for the engine: the message was read and deliberately not applied,
+            # so retrying it would change nothing. The audit log records that it was skipped.
+            audit(conn, "interface-engine", "order_replay_ignored", order.accession,
+                  {"order_control": order.order_control, "message_time": order.message_time,
+                   "current_status": current[0],
+                   "current_message_time": current[1].isoformat() if current[1] else None})
+            return {"accession": order.accession, "status": current[0], "ignored": True}
         audit(conn, "interface-engine", f"order_{status}", order.accession,
               {"patient_id": order.patient_id, "procedure": order.procedure_text})
     return {"accession": order.accession, "status": status}
