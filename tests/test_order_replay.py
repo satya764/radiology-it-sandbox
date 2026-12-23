@@ -88,3 +88,16 @@ def test_newer_update_and_duplicates_still_apply(accession):
 ])
 def test_parse_hl7_time(raw, expected):
     assert service.parse_hl7_time(raw) == expected
+
+
+def test_message_for_a_different_patient_is_refused_and_logged(accession):
+    send(accession, "NW", T0)
+    with pytest.raises(service.HTTPException) as err:
+        service.receive_order(service.Order(
+            accession=accession, patient_id="SYN-9999", patient_name="OTHER^PERSON",
+            order_control="XO", message_time=hl7(T0 + timedelta(minutes=1))))
+    assert err.value.status_code == 409
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        pid = conn.execute("SELECT patient_id FROM orders WHERE accession = %s", (accession,)).fetchone()[0]
+    assert pid == "SYN-9001"
+    assert audit_actions(accession) == ["order_ordered", "order_patient_conflict"]

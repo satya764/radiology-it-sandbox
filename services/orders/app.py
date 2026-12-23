@@ -16,7 +16,7 @@ from typing import Literal
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import drafts
@@ -191,7 +191,8 @@ def receive_order(order: Order) -> dict:
     sent = parse_hl7_time(order.message_time)
     with connect() as conn, conn.transaction():
         # The upsert covers duplicates. The WHERE covers replays: a cancelled order stays
-        # cancelled, and a message older than the one already applied changes nothing.
+        # cancelled, and a message older than the one already applied changes nothing. It also
+        # never moves an order to a different patient: that needs a person, not an update.
         applied = conn.execute(
             """INSERT INTO orders (accession, patient_id, patient_name, birth_date, procedure_code,
                                    procedure_text, modality, ordering_provider, status, message_time)
@@ -202,25 +203,40 @@ def receive_order(order: Order) -> dict:
                    procedure_text = EXCLUDED.procedure_text, modality = EXCLUDED.modality,
                    ordering_provider = EXCLUDED.ordering_provider, status = EXCLUDED.status,
                    message_time = EXCLUDED.message_time, updated_at = now()
-               WHERE orders.status <> 'cancelled'
+               WHERE orders.patient_id = EXCLUDED.patient_id
+                 AND orders.status <> 'cancelled'
                  AND (orders.message_time IS NULL OR EXCLUDED.message_time IS NULL
                       OR EXCLUDED.message_time >= orders.message_time)
                RETURNING accession""",
             (order.accession, order.patient_id, order.patient_name, order.birth_date, order.procedure_code,
              order.procedure_text, order.modality, order.ordering_provider, status, sent),
         ).fetchone()
+        conflict = False
         if applied is None:
-            current = conn.execute("SELECT status, message_time FROM orders WHERE accession = %s",
+            current = conn.execute("SELECT status, message_time, patient_id FROM orders WHERE accession = %s",
                                    (order.accession,)).fetchone()
-            # Still a success for the engine: the message was read and deliberately not applied,
-            # so retrying it would change nothing. The audit log records that it was skipped.
-            audit(conn, "interface-engine", "order_replay_ignored", order.accession,
-                  {"order_control": order.order_control, "message_time": order.message_time,
-                   "current_status": current[0],
-                   "current_message_time": current[1].isoformat() if current[1] else None})
-            return {"accession": order.accession, "status": current[0], "ignored": True}
-        audit(conn, "interface-engine", f"order_{status}", order.accession,
-              {"patient_id": order.patient_id, "procedure": order.procedure_text})
+            if current[2] != order.patient_id:
+                # Same accession, different patient: a reused accession or a registration error.
+                # Logged here (committed below), then refused so the engine sends AE.
+                audit(conn, "interface-engine", "order_patient_conflict", order.accession,
+                      {"order_control": order.order_control, "message_time": order.message_time,
+                       "stored_patient_id": current[2], "incoming_patient_id": order.patient_id})
+                conflict = True
+            else:
+                # Still a success for the engine: the message was read and deliberately not
+                # applied, so retrying it would change nothing. The audit log records the skip.
+                audit(conn, "interface-engine", "order_replay_ignored", order.accession,
+                      {"order_control": order.order_control, "message_time": order.message_time,
+                       "current_status": current[0],
+                       "current_message_time": current[1].isoformat() if current[1] else None})
+                return {"accession": order.accession, "status": current[0], "ignored": True}
+        else:
+            audit(conn, "interface-engine", f"order_{status}", order.accession,
+                  {"patient_id": order.patient_id, "procedure": order.procedure_text})
+    if conflict:
+        raise HTTPException(status_code=409, detail=(
+            f"Order {order.accession} belongs to a different patient. Not applied; "
+            "check the accession number with the ordering system."))
     return {"accession": order.accession, "status": status}
 
 
@@ -249,16 +265,36 @@ def run_checks() -> dict:
         raise HTTPException(status_code=502, detail=f"PACS not reachable: {err}") from err
     with connect() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         orders = {row["accession"]: row for row in cur.execute("SELECT * FROM orders").fetchall()}
-        new = 0
-        for i in find_issues(studies, orders):
-            cur.execute(
-                """INSERT INTO study_issues (orthanc_id, study_uid, accession, issue, detail)
-                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT (orthanc_id, issue) DO NOTHING""",
-                (i.orthanc_id, i.study_uid, i.accession, i.issue, i.detail),
-            )
-            new += cur.rowcount
-        audit(cur, "checker", "checks_run", None, {"studies_checked": len(studies), "new_issues": new})
-    return {"studies_checked": len(studies), "new_issues": new}
+        new, reopened = save_issues(cur, find_issues(studies, orders))
+        audit(cur, "checker", "checks_run", None,
+              {"studies_checked": len(studies), "new_issues": new, "reopened_issues": reopened})
+    return {"studies_checked": len(studies), "new_issues": new, "reopened_issues": reopened}
+
+
+def save_issues(cur, issues) -> tuple[int, int]:
+    """Queue new problems. A problem marked resolved that the check still finds is reopened:
+    closing the ticket doesn't fix the study. Open problems already queued are left alone."""
+    new = reopened = 0
+    for i in issues:
+        row = cur.execute(
+            """INSERT INTO study_issues (orthanc_id, study_uid, accession, issue, detail)
+               VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (orthanc_id, issue) DO UPDATE SET
+                   resolved_at = NULL, resolved_note = NULL, detail = EXCLUDED.detail, found_at = now()
+               WHERE study_issues.resolved_at IS NOT NULL
+               RETURNING id, (xmax = 0) AS inserted,
+                   (SELECT resolved_note FROM study_issues WHERE orthanc_id = %s AND issue = %s) AS old_note""",
+            (i.orthanc_id, i.study_uid, i.accession, i.issue, i.detail, i.orthanc_id, i.issue),
+        ).fetchone()
+        if row is None:  # already open
+            continue
+        if row["inserted"]:
+            new += 1
+        else:
+            reopened += 1
+            audit(cur, "checker", "issue_reopened", i.accession,
+                  {"issue_id": row["id"], "issue": i.issue, "previous_note": row["old_note"]})
+    return new, reopened
 
 
 @app.get("/issues")
@@ -292,7 +328,7 @@ def record_event(event: AuditEvent) -> dict:
 
 
 @app.get("/audit")
-def read_audit(subject: str | None = None, limit: int = 100) -> list[dict]:
+def read_audit(subject: str | None = None, limit: int = Query(100, ge=1, le=1000)) -> list[dict]:
     with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
         if subject:
             return cur.execute("SELECT * FROM audit_log WHERE subject = %s ORDER BY id DESC LIMIT %s",

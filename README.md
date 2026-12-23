@@ -153,6 +153,16 @@ and its audit row are written in one transaction: if the audit write fails, the 
 the engine sends `AE`. Image views in OHIF are not logged yet; that needs Orthanc's
 authorization plugin in front of DICOMweb.
 
+The APIs have no login. "Who" in the audit log is whatever name the caller sends (`by`, `actor`),
+which is fine on a laptop where every port binds to 127.0.0.1 but not in a hospital, where it
+would come from the signed-in user.
+
+Replays and conflicts are logged too. A stuck order replayed after its cancel, or any message older
+than the last one applied (by MSH-7), is skipped as `order_replay_ignored`. A message that would
+move an accession to a different patient is refused (`order_patient_conflict`, engine sends `AE`).
+A broken-study issue closed while the study is still broken is reopened on the next check
+(`issue_reopened`).
+
 ### Tests
 
 ```
