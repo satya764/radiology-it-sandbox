@@ -50,3 +50,11 @@ def test_missing_patient_id_is_flagged_without_a_false_mismatch():
 
 def test_one_study_can_have_several_problems():
     assert kinds([study("a", "ACC-1004", "SYN-0001")]) == [("a", "patient_mismatch"), ("a", "order_cancelled")]
+
+
+def test_two_studies_with_one_accession_are_both_flagged():
+    assert kinds([study("a", "ACC-1001", "SYN-0001"), study("b", "ACC-1001", "SYN-0007")]) == [
+        ("a", "duplicate_accession"),
+        ("b", "duplicate_accession"),
+        ("b", "patient_mismatch"),
+    ]

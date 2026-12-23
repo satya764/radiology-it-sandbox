@@ -95,6 +95,9 @@ CREATE OR REPLACE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
 
 
 
+CANCEL_CODES = {"CA", "OC", "DC"}
+
+
 class Order(BaseModel):
     accession: str = Field(min_length=1)
     patient_id: str = Field(min_length=1)
@@ -104,7 +107,8 @@ class Order(BaseModel):
     procedure_text: str | None = None
     modality: str | None = None
     ordering_provider: str | None = None
-    # HL7 ORC-1 order control: NW = new order, CA = cancel. Others are stored as an update.
+    # HL7 ORC-1 order control: NW = new order; CA, OC, DC = cancelled (by the placer, by the filler,
+    # discontinued). Others are stored as an update.
     order_control: str = "NW"
     # HL7 MSH-7, when the EHR sent the message: YYYYMMDDHHMM[SS[.S...]][+/-ZZZZ]
     message_time: str | None = None
@@ -187,7 +191,7 @@ def health() -> dict:
 
 @app.post("/orders")
 def receive_order(order: Order) -> dict:
-    status = "cancelled" if order.order_control.upper() == "CA" else "ordered"
+    status = "cancelled" if order.order_control.strip().upper() in CANCEL_CODES else "ordered"
     sent = parse_hl7_time(order.message_time)
     with connect() as conn, conn.transaction():
         # The upsert covers duplicates. The WHERE covers replays: a cancelled order stays

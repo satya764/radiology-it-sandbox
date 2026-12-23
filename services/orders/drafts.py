@@ -78,8 +78,10 @@ def parse(raw: str, ctx: dict) -> Draft:
         raise DraftRejected("empty note")
     if not isinstance(conf, (int, float)) or not 0 <= conf <= 1:
         raise DraftRejected("confidence must be a number from 0 to 1")
+    # Whole IDs, not substrings: "SYN-1" is not in the issue just because "SYN-10" is.
     given = json.dumps(ctx)
-    invented = sorted({m for m in ACC.findall(note) + PID.findall(note) if m not in given})
+    known = set(ACC.findall(given) + PID.findall(given))
+    invented = sorted({m for m in ACC.findall(note) + PID.findall(note) if m not in known})
     if invented:
         raise DraftRejected(f"note mentions identifiers that weren't in the issue: {', '.join(invented)}")
     return Draft(action, note, float(conf))

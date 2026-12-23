@@ -130,6 +130,10 @@ deleted from the PACS either way.
 
 Not covered: identifiers burned into pixels without the `BurnedInAnnotation` flag (needs OCR), and
 face reconstruction from head CT/MR. Don't treat this as a full HIPAA Safe Harbor review.
+The leak check also skips original values shorter than 4 characters (a 3-letter surname would match
+too much innocent text), and of the dates it only checks the birth date; study and acquisition dates
+are left to Orthanc's profile. If writing the export fails after the audit row, `export_write_failed`
+is logged too.
 
 ### Compliance scope
 
@@ -162,6 +166,10 @@ than the last one applied (by MSH-7), is skipped as `order_replay_ignored`. A me
 move an accession to a different patient is refused (`order_patient_conflict`, engine sends `AE`).
 A broken-study issue closed while the study is still broken is reopened on the next check
 (`issue_reopened`).
+
+The accession number comes from ORC-2, the number the ordering system gives the order. In many
+hospitals the radiology system assigns its own (ORC-3 or OBR-18); a real interface would map that
+field instead. Order cancels are ORC-1 `CA`, `OC` or `DC`.
 
 ### Tests
 

@@ -34,6 +34,12 @@ def test_answer_in_a_code_fence_is_accepted():
     assert parse("```json\n" + answer() + "\n```", CTX).action == "move_to_correct_patient"
 
 
+def test_id_that_is_only_part_of_a_given_id_is_rejected():
+    # SYN-0001 and ACC-1002 were given; SYN-000 and ACC-100 are prefixes of them, not the same IDs
+    with pytest.raises(DraftRejected, match="ACC-100, SYN-000"):
+        parse(answer(note="Move ACC-100 to SYN-000."), CTX)
+
+
 def test_invented_accession_is_rejected():
     with pytest.raises(DraftRejected, match="ACC-7777"):
         parse(answer(note="Merge ACC-1002 into ACC-7777."), CTX)

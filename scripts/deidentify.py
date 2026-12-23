@@ -78,9 +78,13 @@ def main() -> int:
     # the audit row links accession to pseudonym; it stays inside the hospital, the export doesn't carry it
     audit("study_deidentified", accession, {"pseudonym": str(first.PatientID), "files": len(files),
                                             "method": str(first.get("DeidentificationMethod", ""))})
-    out.mkdir(parents=True, exist_ok=True)
-    for ds, raw in files:
-        (out / f"{ds.SOPInstanceUID}.dcm").write_bytes(raw)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for ds, raw in files:
+            (out / f"{ds.SOPInstanceUID}.dcm").write_bytes(raw)
+    except OSError as err:  # the audit row above says exported; record that the write didn't finish
+        audit("export_write_failed", accession, {"pseudonym": str(first.PatientID), "error": str(err)})
+        raise
     print(f"{accession}: {len(files)} files, 0 leaks ({len(values)} identifiers and {len(uids)} UIDs checked).")
     print(f"Method: {first.get('DeidentificationMethod', 'not stated')}")
     print(f"Exported to {out.relative_to(EXPORTS.parent)}")

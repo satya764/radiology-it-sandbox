@@ -101,3 +101,10 @@ def test_message_for_a_different_patient_is_refused_and_logged(accession):
         pid = conn.execute("SELECT patient_id FROM orders WHERE accession = %s", (accession,)).fetchone()[0]
     assert pid == "SYN-9001"
     assert audit_actions(accession) == ["order_ordered", "order_patient_conflict"]
+
+
+@pytest.mark.parametrize("code", ["OC", "DC", "ca"])
+def test_filler_cancel_and_discontinue_count_as_cancels(accession, code):
+    send(accession, "NW", T0)
+    send(accession, code, T0 + timedelta(minutes=1))
+    assert status(accession) == "cancelled"

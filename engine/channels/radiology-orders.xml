@@ -57,11 +57,13 @@
           <sequenceNumber>0</sequenceNumber>
           <enabled>true</enabled>
           <script>function v(node) { var s = node.toString(); return s.length ? s : null; }
+// LAST^FIRST, keeping whichever parts exist; null if both are missing (the API then refuses it)
+function pn(last, first) { return (last || first) ? (last || &apos;&apos;) + &apos;^&apos; + (first || &apos;&apos;) : null; }
 
 var order = {
   accession:         v(msg[&apos;ORC&apos;][&apos;ORC.2&apos;][&apos;ORC.2.1&apos;]),
   patient_id:        v(msg[&apos;PID&apos;][&apos;PID.3&apos;][&apos;PID.3.1&apos;]),
-  patient_name:      v(msg[&apos;PID&apos;][&apos;PID.5&apos;][&apos;PID.5.1&apos;]) + &apos;^&apos; + v(msg[&apos;PID&apos;][&apos;PID.5&apos;][&apos;PID.5.2&apos;]),
+  patient_name:      pn(v(msg[&apos;PID&apos;][&apos;PID.5&apos;][&apos;PID.5.1&apos;]), v(msg[&apos;PID&apos;][&apos;PID.5&apos;][&apos;PID.5.2&apos;])),
   birth_date:        v(msg[&apos;PID&apos;][&apos;PID.7&apos;][&apos;PID.7.1&apos;]),
   procedure_code:    v(msg[&apos;OBR&apos;][&apos;OBR.4&apos;][&apos;OBR.4.1&apos;]),
   procedure_text:    v(msg[&apos;OBR&apos;][&apos;OBR.4&apos;][&apos;OBR.4.2&apos;]),
