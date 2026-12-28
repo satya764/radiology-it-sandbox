@@ -15,6 +15,9 @@ destination's Queue Messages on `Never`. Now a failed POST returns `MSA|AE`, so 
 to resend. To push a stuck message through after the API is back: Dashboard > View Messages >
 right-click the errored message > Reprocess Messages.
 
+Later the Response moved to `Postprocessor`: a script builds the ACK after the API answers, so a
+wrong-patient refusal gets `MSA|AR` (don't resend) and only "not saved" gets `MSA|AE`.
+
 ## OHIF warns about an inconsistent series
 
 **Symptom:** the viewer shows a warning on the seeded studies and the slices don't stack.
