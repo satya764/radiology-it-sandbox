@@ -18,7 +18,9 @@ jobs:
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     env:
-      DATABASE_URL: postgresql://radiology:sandbox-only@localhost:5432/radiology
+      # Same split as docker-compose.yml: the owner creates the schema, tests run as the service's login
+      ADMIN_DATABASE_URL: postgresql://radiology:sandbox-only@localhost:5432/radiology
+      DATABASE_URL: postgresql://orders_app:sandbox-only@localhost:5432/radiology
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

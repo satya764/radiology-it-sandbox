@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from fastapi import FastAPI, HTTPException, Query
@@ -22,7 +24,11 @@ from pydantic import BaseModel, Field
 import drafts
 from checks import find_issues
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ["DATABASE_URL"]  # the service's own login
+# The database owner, used only to create tables and the service's login. When set, the service
+# logs in as a separate role that can add and read audit rows but can't drop or switch off the
+# triggers that keep the audit log append-only. Unset: one login does both (quick local runs).
+ADMIN_DATABASE_URL = os.environ.get("ADMIN_DATABASE_URL")
 ORTHANC_URL = os.environ.get("ORTHANC_URL", "http://orthanc:8042")
 
 SCHEMA = """
@@ -171,17 +177,39 @@ def audit(db, actor: str, action: str, subject: str | None, detail: dict) -> Non
 def create_schema() -> None:
     for _ in range(30):  # Postgres can take a few seconds to accept connections on first start
         try:
-            with connect() as conn:
+            with psycopg.connect(ADMIN_DATABASE_URL or DATABASE_URL, autocommit=True) as conn:
                 conn.execute(SCHEMA)
+                if ADMIN_DATABASE_URL:
+                    create_service_role(conn)
             return
         except psycopg.OperationalError:
             time.sleep(1)
     raise RuntimeError("could not reach the database")
 
 
+def create_service_role(conn) -> None:
+    """The service's login: read and write orders and issues, add and read audit rows. Not the
+    owner of any table, so it can't drop the audit log or switch off its triggers."""
+    info = conninfo_to_dict(DATABASE_URL)
+    role, password = info["user"], info.get("password")
+    if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+            sql.Identifier(role), sql.Literal(password)))
+    r = sql.Identifier(role)
+    for stmt in (
+        "GRANT CONNECT ON DATABASE {db} TO {r}",
+        "GRANT USAGE ON SCHEMA public TO {r}",
+        "GRANT SELECT, INSERT, UPDATE ON orders, study_issues, issue_drafts TO {r}",
+        "GRANT SELECT, INSERT ON audit_log TO {r}",
+        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {r}",
+    ):
+        conn.execute(sql.SQL(stmt).format(db=sql.Identifier(conn.info.dbname), r=r))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    create_schema()
+    if os.environ.get("SKIP_SCHEMA") != "1":  # docker compose sets up the schema in db-init instead
+        create_schema()
     yield
 
 
@@ -190,7 +218,14 @@ app = FastAPI(title="Radiology order service", lifespan=lifespan)
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    """Healthy only if orders can actually be saved: "ok" without checking the database would
+    be the same mistake as acknowledging an order before it's written."""
+    try:
+        with psycopg.connect(DATABASE_URL, connect_timeout=3) as conn:
+            conn.execute("SELECT 1")
+    except psycopg.Error as err:
+        raise HTTPException(status_code=503, detail=f"Database not reachable: {err}") from err
+    return {"status": "ok", "database": "ok"}
 
 
 @app.post("/orders")
@@ -255,9 +290,12 @@ def receive_order(order: Order) -> dict:
             audit(conn, "interface-engine", f"order_{status}", order.accession,
                   {"patient_id": order.patient_id, "procedure": order.procedure_text})
     if conflict:
-        raise HTTPException(status_code=409, detail=(
-            f"Order {order.accession} belongs to a different patient. Not applied; "
-            "check the accession number with the ordering system."))
+        # "code" tells the engine this is permanent: it replies AR (don't resend) instead of AE,
+        # so one bad message can't sit at the front of the sender's queue forever.
+        raise HTTPException(status_code=409, detail={
+            "code": "patient_conflict",
+            "message": f"Order {order.accession} belongs to a different patient. Not applied; "
+                       "check the accession number with the ordering system."})
     return {"accession": order.accession, "status": status}
 
 

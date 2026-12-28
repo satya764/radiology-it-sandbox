@@ -42,11 +42,22 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
 
+  db-init:                      # one-off: creates the tables and the service's own login, then exits
+    build: ./services/orders
+    command: ["python", "-c", "import app; app.create_schema()"]
+    environment:
+      ADMIN_DATABASE_URL: postgresql://radiology:sandbox-only@db:5432/radiology
+      DATABASE_URL: postgresql://orders_app:sandbox-only@db:5432/radiology
+    depends_on: [db]
+
   orders:                       # order service: receives orders from the engine as JSON
     build: ./services/orders
     container_name: sandbox-orders
     environment:
-      DATABASE_URL: postgresql://radiology:sandbox-only@db:5432/radiology
+      # Not the database owner: it can add audit rows but can't drop or switch off the triggers
+      # that keep the audit log append-only (db-init creates this login).
+      DATABASE_URL: postgresql://orders_app:sandbox-only@db:5432/radiology
+      SKIP_SCHEMA: "1"
       ORTHANC_URL: http://orthanc:8042
       DRAFT_PROVIDER: ${DRAFT_PROVIDER:-ollama}   # ollama = local model on this Mac; anthropic = Claude
       DRAFT_MODEL: ${DRAFT_MODEL:-}
@@ -54,7 +65,11 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"
-    depends_on: [db, orthanc]
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      orthanc:
+        condition: service_started
 
 volumes:
   orthanc-db:

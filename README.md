@@ -152,7 +152,11 @@ study de-identified (or blocked) adds one row to `audit_log`: when, who, what, w
 curl -s "http://localhost:8000/audit?subject=ACC-1001"
 ```
 
-Postgres triggers reject UPDATE, DELETE and TRUNCATE on the table, even from its owner. An order
+Postgres triggers reject UPDATE, DELETE and TRUNCATE on the table, even from its owner. The
+owner could still switch the triggers off, so the service doesn't log in as the owner: `db-init`
+creates a separate `orders_app` login that can add and read audit rows but can't alter, drop or
+disable anything (`tests/test_audit_log.py` tries). The owner login is used only to create the
+schema. `/health` checks the database too, so it reports 503 when orders can't be saved. An order
 and its audit row are written in one transaction: if the audit write fails, the order fails and
 the engine sends `AE`. Image views in OHIF are not logged yet; that needs Orthanc's
 authorization plugin in front of DICOMweb.
@@ -163,12 +167,16 @@ would come from the signed-in user.
 
 Replays and conflicts are logged too. A stuck order replayed after its cancel, or any message older
 than the last one applied (by MSH-7), is skipped as `order_replay_ignored`. A message that would
-move an accession to a different patient is refused (`order_patient_conflict`, engine sends `AE`).
+move an accession to a different patient is refused (`order_patient_conflict`) and the engine
+replies `AR`, not `AE`: the problem is permanent, so the sender must not keep resending it and
+hold up every order queued behind it. `AE` is kept for "not saved this time, resend".
 If an order is saved but the reply is lost on the way back, the sender resends the same message;
 the service matches it by MSH-10 (message control ID), changes nothing and logs
 `order_duplicate_ignored`. `tests/test_lost_ack.py` drops the reply after the save to check this.
 The engine's destination doesn't queue or retry (`retryCount` 0), so the retry comes from the
-sender, which gets `AE` until a reply gets through.
+sender, which gets `AE` until a reply gets through. Known limit: two copies of a brand-new order
+arriving at the same instant could both be logged as new (still one order row). The channel
+handles one message at a time (`processingThreads` 1), so this can't happen through the engine.
 A broken-study issue closed while the study is still broken is reopened on the next check
 (`issue_reopened`).
 
@@ -183,8 +191,9 @@ uvx --with pydicom pytest -q        # unit tests; DB tests skip
 
 # plus the audit-log and AI review-flow tests, in a separate database so the demo data stays clean
 docker compose exec db createdb -U radiology radiology_test    # once
-DATABASE_URL=postgresql://radiology:sandbox-only@localhost:5432/radiology_test \
-    uvx --with pydicom --with "psycopg[binary]" --with fastapi --with httpx2 pytest -q
+ADMIN_DATABASE_URL=postgresql://radiology:sandbox-only@localhost:5432/radiology_test \
+DATABASE_URL=postgresql://orders_app:sandbox-only@localhost:5432/radiology_test \
+    uvx --with pydicom --with "psycopg[binary]" --with fastapi --with httpx2 --with httpx --with uvicorn pytest -q
 ```
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for problems hit while building this.

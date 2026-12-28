@@ -97,6 +97,7 @@ def test_message_for_a_different_patient_is_refused_and_logged(accession):
             accession=accession, patient_id="SYN-9999", patient_name="OTHER^PERSON",
             order_control="XO", message_time=hl7(T0 + timedelta(minutes=1))))
     assert err.value.status_code == 409
+    assert err.value.detail["code"] == "patient_conflict"  # the engine turns this into AR, not AE
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         pid = conn.execute("SELECT patient_id FROM orders WHERE accession = %s", (accession,)).fetchone()[0]
     assert pid == "SYN-9001"

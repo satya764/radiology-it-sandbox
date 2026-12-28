@@ -14,7 +14,7 @@
         <port>6661</port>
       </listenerConnectorProperties>
       <sourceConnectorProperties version="4.5.2">
-        <responseVariable>Auto-generate (Destinations completed)</responseVariable>
+        <responseVariable>Postprocessor</responseVariable>
         <respondAfterProcessing>true</respondAfterProcessing>
         <processBatch>false</processBatch>
         <firstResponse>true</firstResponse>
@@ -73,7 +73,8 @@ var order = {
   message_time:      v(msg[&apos;MSH&apos;][&apos;MSH.7&apos;][&apos;MSH.7.1&apos;]),
   message_control_id: v(msg[&apos;MSH&apos;][&apos;MSH.10&apos;][&apos;MSH.10.1&apos;])
 };
-channelMap.put(&apos;orderJson&apos;, JSON.stringify(order));</script>
+channelMap.put(&apos;orderJson&apos;, JSON.stringify(order));
+channelMap.put(&apos;rawHl7&apos;, connectorMessage.getRawData());  // the postprocessor builds the ACK from it</script>
         </com.mirth.connect.plugins.javascriptstep.JavaScriptStep>
       </elements>
       <inboundTemplate encoding="base64"></inboundTemplate>
@@ -398,9 +399,21 @@ channelMap.put(&apos;orderJson&apos;, JSON.stringify(order));</script>
   </destinationConnectors>
   <preprocessingScript>// Modify the message variable below to pre process data
 return message;</preprocessingScript>
-  <postprocessingScript>// This script executes once after a message has been processed
-// Responses returned from here will be stored as &quot;Postprocessor&quot; in the response map
-return;</postprocessingScript>
+  <postprocessingScript>// The reply to the sender, built after the orders service answers (never before the save).
+// AA: saved, or a known resend/replay. AR: refused for good (the order belongs to a different
+// patient), so the sender must not resend it and block the queue; a person has to fix it.
+// AE: not saved this time (service or database down), so the sender should resend.
+var raw = $(&apos;rawHl7&apos;);
+var d = $r(&apos;orders-api&apos;) || $r(&apos;d1&apos;);
+if (d != null &amp;&amp; String(d.getStatus()) == &apos;SENT&apos;) {
+  return ResponseFactory.getSentResponse(ACKGenerator.generateAckResponse(raw, &apos;AA&apos;, &apos;&apos;));
+}
+var code = &apos;AE&apos;, text = &apos;Order not saved. Please resend.&apos;;
+try {
+  var detail = JSON.parse(String(d.getMessage())).detail;
+  if (detail &amp;&amp; detail.code == &apos;patient_conflict&apos;) { code = &apos;AR&apos;; text = String(detail.message); }
+} catch (e) {}
+return ResponseFactory.getErrorResponse(ACKGenerator.generateAckResponse(raw, code, text));</postprocessingScript>
   <deployScript>// This script executes once when the channel is deployed
 // You only have access to the globalMap and globalChannelMap here to persist data
 return;</deployScript>
