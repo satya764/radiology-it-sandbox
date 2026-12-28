@@ -70,7 +70,8 @@ var order = {
   modality:          v(msg[&apos;OBR&apos;][&apos;OBR.24&apos;][&apos;OBR.24.1&apos;]),
   ordering_provider: v(msg[&apos;ORC&apos;][&apos;ORC.12&apos;][&apos;ORC.12.1&apos;]),
   order_control:     v(msg[&apos;ORC&apos;][&apos;ORC.1&apos;][&apos;ORC.1.1&apos;]) || &apos;NW&apos;,
-  message_time:      v(msg[&apos;MSH&apos;][&apos;MSH.7&apos;][&apos;MSH.7.1&apos;])
+  message_time:      v(msg[&apos;MSH&apos;][&apos;MSH.7&apos;][&apos;MSH.7.1&apos;]),
+  message_control_id: v(msg[&apos;MSH&apos;][&apos;MSH.10&apos;][&apos;MSH.10.1&apos;])
 };
 channelMap.put(&apos;orderJson&apos;, JSON.stringify(order));</script>
         </com.mirth.connect.plugins.javascriptstep.JavaScriptStep>

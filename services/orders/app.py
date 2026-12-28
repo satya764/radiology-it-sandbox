@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS orders (
 -- When the EHR sent the message that last changed this order (HL7 MSH-7). A replayed older
 -- message must not overwrite a newer one, e.g. a stuck order replayed after its cancel.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS message_time TIMESTAMPTZ;
+-- MSH-10 of the last message applied. A sender that never got our reply resends the same
+-- message with the same control ID; that resend is recorded as a duplicate, not a new order.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS message_control_id TEXT;
 
 -- Work queue for the imaging team: one row per problem per study. Re-running the check
 -- doesn't add duplicates; a fixed problem is closed by hand with a note.
@@ -112,6 +115,7 @@ class Order(BaseModel):
     order_control: str = "NW"
     # HL7 MSH-7, when the EHR sent the message: YYYYMMDDHHMM[SS[.S...]][+/-ZZZZ]
     message_time: str | None = None
+    message_control_id: str | None = None
 
 
 class Resolution(BaseModel):
@@ -194,26 +198,39 @@ def receive_order(order: Order) -> dict:
     status = "cancelled" if order.order_control.strip().upper() in CANCEL_CODES else "ordered"
     sent = parse_hl7_time(order.message_time)
     with connect() as conn, conn.transaction():
+        control_id = (order.message_control_id or "").strip() or None
+        if control_id:
+            # Same message again (our reply was lost and the sender retried): already applied,
+            # so change nothing and log it as a resend rather than a second new order.
+            seen = conn.execute(
+                "SELECT status FROM orders WHERE accession = %s AND message_control_id = %s FOR UPDATE",
+                (order.accession, control_id)).fetchone()
+            if seen:
+                audit(conn, "interface-engine", "order_duplicate_ignored", order.accession,
+                      {"message_control_id": control_id, "current_status": seen[0]})
+                return {"accession": order.accession, "status": seen[0], "duplicate": True}
         # The upsert covers duplicates. The WHERE covers replays: a cancelled order stays
         # cancelled, and a message older than the one already applied changes nothing. It also
         # never moves an order to a different patient: that needs a person, not an update.
         applied = conn.execute(
             """INSERT INTO orders (accession, patient_id, patient_name, birth_date, procedure_code,
-                                   procedure_text, modality, ordering_provider, status, message_time)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                   procedure_text, modality, ordering_provider, status, message_time,
+                                   message_control_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (accession) DO UPDATE SET
                    patient_id = EXCLUDED.patient_id, patient_name = EXCLUDED.patient_name,
                    birth_date = EXCLUDED.birth_date, procedure_code = EXCLUDED.procedure_code,
                    procedure_text = EXCLUDED.procedure_text, modality = EXCLUDED.modality,
                    ordering_provider = EXCLUDED.ordering_provider, status = EXCLUDED.status,
-                   message_time = EXCLUDED.message_time, updated_at = now()
+                   message_time = EXCLUDED.message_time,
+                   message_control_id = EXCLUDED.message_control_id, updated_at = now()
                WHERE orders.patient_id = EXCLUDED.patient_id
                  AND orders.status <> 'cancelled'
                  AND (orders.message_time IS NULL OR EXCLUDED.message_time IS NULL
                       OR EXCLUDED.message_time >= orders.message_time)
                RETURNING accession""",
             (order.accession, order.patient_id, order.patient_name, order.birth_date, order.procedure_code,
-             order.procedure_text, order.modality, order.ordering_provider, status, sent),
+             order.procedure_text, order.modality, order.ordering_provider, status, sent, control_id),
         ).fetchone()
         conflict = False
         if applied is None:

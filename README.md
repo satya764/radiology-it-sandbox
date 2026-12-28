@@ -164,6 +164,11 @@ would come from the signed-in user.
 Replays and conflicts are logged too. A stuck order replayed after its cancel, or any message older
 than the last one applied (by MSH-7), is skipped as `order_replay_ignored`. A message that would
 move an accession to a different patient is refused (`order_patient_conflict`, engine sends `AE`).
+If an order is saved but the reply is lost on the way back, the sender resends the same message;
+the service matches it by MSH-10 (message control ID), changes nothing and logs
+`order_duplicate_ignored`. `tests/test_lost_ack.py` drops the reply after the save to check this.
+The engine's destination doesn't queue or retry (`retryCount` 0), so the retry comes from the
+sender, which gets `AE` until a reply gets through.
 A broken-study issue closed while the study is still broken is reopened on the next check
 (`issue_reopened`).
 
